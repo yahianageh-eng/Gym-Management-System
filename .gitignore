@@ -1,10 +1,23 @@
+# Dependencies
 node_modules/
+
+# Build outputs
 dist/
+
+# Environment & secrets
 .env
-database/*.sqlite
-database/*.sqlite-wal
-database/*.sqlite-shm
+.env.*
+server/.env
+!.env.example
+
+# SQLite database files (runtime DB, WAL, SHM)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# OS & logs
 .DS_Store
 *.log
-
-/server/.env
