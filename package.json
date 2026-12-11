@@ -1,0 +1,17 @@
+{
+  "name": "gym-mis",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Gym Management System (MIS) — Full-stack Node.js/Express + SQLite + React/Vite application",
+  "scripts": {
+    "install:all": "npm --prefix server install && npm --prefix client install",
+    "db:init": "npm --prefix server run db:init",
+    "db:seed": "npm --prefix server run db:seed",
+    "db:reset": "npm --prefix server run db:reset",
+    "db:verify": "npm --prefix server run db:verify",
+    "test:all": "npm --prefix server run test:all",
+    "build:client": "npm --prefix client run build",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev"
+  }
+}
