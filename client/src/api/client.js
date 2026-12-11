@@ -68,7 +68,11 @@ async function request(method, path, { params, body } = {}) {
   }
 
   if (!response.ok) {
-    const message = data?.error || `Request failed (${response.status})`;
+    const rawError = data?.error;
+    const message =
+      typeof rawError === 'string'
+        ? rawError
+        : rawError?.message || `Request failed (${response.status})`;
     if (response.status === 401 && path !== '/auth/login' && unauthorizedHandler) {
       unauthorizedHandler();
     }

@@ -5,7 +5,7 @@
   "outputDirectory": "client/dist",
   "functions": {
     "api/index.js": {
-      "includeFiles": "database/schema.postgres.sql"
+      "includeFiles": "database/*.sql"
     }
   },
   "rewrites": [

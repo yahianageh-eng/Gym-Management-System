@@ -30,6 +30,9 @@ export function getDbPath() {
   if (process.env.DB_PATH) {
     return path.resolve(__dirname, '../..', process.env.DB_PATH);
   }
+  if (process.env.VERCEL) {
+    return '/tmp/gym_mis.sqlite';
+  }
   return DEFAULT_DB_PATH;
 }
 
@@ -466,6 +469,24 @@ export async function initDatabase() {
       `INSERT OR IGNORE INTO gym_settings (setting_id, gym_name, gym_phone, gym_address, currency_symbol, expiry_warning_days)
        VALUES (1, 'IronCore Fitness', '+1-555-0100', '250 Athletic Blvd, Suite 100', '$', 7)`
     ).run();
+
+    // Auto-seed demo data on ephemeral Vercel /tmp fallback until Neon Postgres is connected
+    if (process.env.VERCEL) {
+      const countRow = db.prepare('SELECT COUNT(*) AS cnt FROM users').get();
+      if (countRow.cnt === 0) {
+        const adminHash = bcrypt.hashSync('Admin123!', 10);
+        const staffHash = bcrypt.hashSync('Staff123!', 10);
+        const seedSql = fs.readFileSync(SEED_SQL_PATH, 'utf8');
+        const insertUser = db.prepare(
+          `INSERT OR IGNORE INTO users (user_id, full_name, username, password_hash, role, is_active)
+           VALUES (?, ?, ?, ?, ?, ?)`
+        );
+        insertUser.run(1, 'Sarah Jenkins', 'admin_sarah', adminHash, 'Admin', 1);
+        insertUser.run(2, 'Omar Khalid', 'staff_omar', staffHash, 'Staff', 1);
+        insertUser.run(3, 'Maya Patel', 'staff_maya', staffHash, 'Staff', 0);
+        db.exec(seedSql);
+      }
+    }
     return db;
   })();
 
