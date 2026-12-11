@@ -29,21 +29,19 @@ const updateSettingsSchema = z.object({
     .max(90, 'Expiry warning days must be at most 90.'),
 });
 
-// Both Admin and Staff can read settings (used for Gym Name, Currency, Alerts)
-router.get('/', authenticate, (_req, res, next) => {
+router.get('/', authenticate, async (_req, res, next) => {
   try {
-    const settings = getGymSettings();
+    const settings = await getGymSettings();
     res.json({ settings });
   } catch (err) {
     next(err);
   }
 });
 
-// Only Admin can modify gym settings
-router.put('/', authenticate, requireRole('Admin'), (req, res, next) => {
+router.put('/', authenticate, requireRole('Admin'), async (req, res, next) => {
   try {
     const data = updateSettingsSchema.parse(req.body);
-    const settings = updateGymSettings(data);
+    const settings = await updateGymSettings(data);
     res.json({ settings });
   } catch (err) {
     next(err);

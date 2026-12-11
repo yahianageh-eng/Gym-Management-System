@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { getDb } from '../db/connection.js';
+import { dbGet, dbRun } from '../db/connection.js';
 import { env } from '../config/env.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { revokeToken } from '../middleware/auth.js';
@@ -12,23 +12,21 @@ function sanitizeUser(row) {
     full_name: row.full_name,
     username: row.username,
     role: row.role,
-    is_active: Boolean(row.is_active),
+    is_active: Boolean(Number(row.is_active)),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
 
-export function loginUser({ username, password }) {
-  const db = getDb();
+export async function loginUser({ username, password }) {
   const normalizedUsername = username.trim();
 
-  const user = db
-    .prepare(
-      `SELECT user_id, full_name, username, password_hash, role, is_active, created_at, updated_at
-       FROM users
-       WHERE username = ?`
-    )
-    .get(normalizedUsername);
+  const user = await dbGet(
+    `SELECT user_id, full_name, username, password_hash, role, is_active, created_at, updated_at
+     FROM users
+     WHERE username = ?`,
+    [normalizedUsername]
+  );
 
   if (!user) {
     throw new AppError(401, 'Invalid username or password.');
@@ -39,7 +37,7 @@ export function loginUser({ username, password }) {
     throw new AppError(401, 'Invalid username or password.');
   }
 
-  if (user.is_active !== 1) {
+  if (Number(user.is_active) !== 1) {
     throw new AppError(403, 'Your account has been deactivated. Contact an administrator.');
   }
 
@@ -66,13 +64,13 @@ export function logoutUser(token, exp) {
   return { message: 'Logged out successfully.' };
 }
 
-export function changeOwnPassword(userId, { current_password, new_password }) {
-  const db = getDb();
-  const user = db
-    .prepare(`SELECT user_id, password_hash, is_active FROM users WHERE user_id = ?`)
-    .get(userId);
+export async function changeOwnPassword(userId, { current_password, new_password }) {
+  const user = await dbGet(
+    `SELECT user_id, password_hash, is_active FROM users WHERE user_id = ?`,
+    [userId]
+  );
 
-  if (!user || user.is_active !== 1) {
+  if (!user || Number(user.is_active) !== 1) {
     throw new AppError(404, 'User account not found.');
   }
 
@@ -86,11 +84,12 @@ export function changeOwnPassword(userId, { current_password, new_password }) {
   }
 
   const newHash = bcrypt.hashSync(new_password, 10);
-  db.prepare(
+  await dbRun(
     `UPDATE users
      SET password_hash = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE user_id = ?`
-  ).run(newHash, userId);
+     WHERE user_id = ?`,
+    [newHash, userId]
+  );
 
   return { message: 'Password updated successfully.' };
 }

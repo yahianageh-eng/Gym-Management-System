@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { env } from '../config/env.js';
-import { getDb } from '../db/connection.js';
+import { dbGet } from '../db/connection.js';
 import { AppError } from './errorHandler.js';
 
 // Lightweight server-side denylist for explicitly logged-out tokens
@@ -25,7 +25,7 @@ export function isTokenRevoked(token) {
   return revokedTokens.has(token);
 }
 
-export function authenticate(req, _res, next) {
+export async function authenticate(req, _res, next) {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -51,19 +51,17 @@ export function authenticate(req, _res, next) {
       throw new AppError(401, 'Invalid authentication token.');
     }
 
-    const db = getDb();
-    const user = db
-      .prepare(
-        `SELECT user_id, full_name, username, role, is_active, created_at, updated_at
-         FROM users
-         WHERE user_id = ?`
-      )
-      .get(payload.sub);
+    const user = await dbGet(
+      `SELECT user_id, full_name, username, role, is_active, created_at, updated_at
+       FROM users
+       WHERE user_id = ?`,
+      [payload.sub]
+    );
 
     if (!user) {
       throw new AppError(401, 'Authenticated user no longer exists.');
     }
-    if (user.is_active !== 1) {
+    if (Number(user.is_active) !== 1) {
       throw new AppError(403, 'User account is deactivated.');
     }
 
@@ -72,7 +70,7 @@ export function authenticate(req, _res, next) {
       full_name: user.full_name,
       username: user.username,
       role: user.role,
-      is_active: Boolean(user.is_active),
+      is_active: Boolean(Number(user.is_active)),
       created_at: user.created_at,
       updated_at: user.updated_at,
     };

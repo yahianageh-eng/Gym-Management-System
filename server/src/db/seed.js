@@ -10,7 +10,7 @@ import {
 
 const shouldReset = process.argv.includes('--reset');
 
-function runSeed() {
+async function runSeed() {
   const dbPath = getDbPath();
   if (shouldReset && fs.existsSync(dbPath)) {
     fs.rmSync(dbPath, { force: true });
@@ -19,7 +19,7 @@ function runSeed() {
     console.log('Existing SQLite database removed for clean reset.');
   }
 
-  initDatabase();
+  await initDatabase();
 
   const adminHash = bcrypt.hashSync('Admin123!', 10);
   const staffHash = bcrypt.hashSync('Staff123!', 10);
@@ -45,7 +45,7 @@ function runSeed() {
 }
 
 try {
-  runSeed();
+  await runSeed();
 } finally {
-  closeDb();
+  await closeDb();
 }

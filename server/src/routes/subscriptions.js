@@ -46,9 +46,9 @@ const updateSubscriptionSchema = z.object({
   end_date: isoDateField.optional(),
 });
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const subscriptions = listSubscriptions({
+    const subscriptions = await listSubscriptions({
       search: req.query.search,
       status: req.query.status,
       plan_id: req.query.plan_id,
@@ -60,52 +60,52 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'subscription ID');
-    const detail = getSubscriptionById(id);
+    const detail = await getSubscriptionById(id);
     res.json(detail);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const data = createSubscriptionSchema.parse(req.body);
-    const result = createSubscription(data, req.user.user_id);
+    const result = await createSubscription(data, req.user.user_id);
     res.status(201).json(result);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/:id/renew', (req, res, next) => {
+router.post('/:id/renew', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'subscription ID');
     const data = renewSubscriptionSchema.parse(req.body);
-    const result = renewSubscription(id, data, req.user.user_id);
+    const result = await renewSubscription(id, data, req.user.user_id);
     res.status(201).json(result);
   } catch (err) {
     next(err);
   }
 });
 
-router.put('/:id', (req, res, next) => {
+router.put('/:id', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'subscription ID');
     const data = updateSubscriptionSchema.parse(req.body);
-    const result = updateSubscription(id, data, req.user);
+    const result = await updateSubscription(id, data, req.user);
     res.json(result);
   } catch (err) {
     next(err);
   }
 });
 
-router.patch('/:id/cancel', (req, res, next) => {
+router.patch('/:id/cancel', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'subscription ID');
-    const result = updateSubscription(id, { status: 'Cancelled' }, req.user);
+    const result = await updateSubscription(id, { status: 'Cancelled' }, req.user);
     res.json({ message: 'Subscription cancelled.', ...result });
   } catch (err) {
     next(err);

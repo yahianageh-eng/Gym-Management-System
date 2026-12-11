@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { getDb } from '../db/connection.js';
+import { dbAll, dbGet, dbInsert, dbRun, dialect } from '../db/connection.js';
 import { AppError } from '../middleware/errorHandler.js';
 
 const SAFE_USER_COLUMNS = `user_id, full_name, username, role, is_active, created_at, updated_at`;
@@ -10,19 +10,19 @@ function formatUser(row) {
     full_name: row.full_name,
     username: row.username,
     role: row.role,
-    is_active: Boolean(row.is_active),
+    is_active: Boolean(Number(row.is_active)),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
 
-export function listUsers({ search, role, is_active } = {}) {
-  const db = getDb();
+export async function listUsers({ search, role, is_active } = {}) {
   const conditions = [];
   const params = [];
+  const like = dialect.like();
 
   if (search && search.trim()) {
-    conditions.push('(full_name LIKE ? OR username LIKE ?)');
+    conditions.push(`(full_name ${like} ? OR username ${like} ?)`);
     const pattern = `%${search.trim()}%`;
     params.push(pattern, pattern);
   }
@@ -37,23 +37,22 @@ export function listUsers({ search, role, is_active } = {}) {
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const rows = db
-    .prepare(
-      `SELECT ${SAFE_USER_COLUMNS}
-       FROM users
-       ${whereClause}
-       ORDER BY is_active DESC, full_name ASC`
-    )
-    .all(...params);
+  const rows = await dbAll(
+    `SELECT ${SAFE_USER_COLUMNS}
+     FROM users
+     ${whereClause}
+     ORDER BY is_active DESC, full_name ASC`,
+    params
+  );
 
   return rows.map(formatUser);
 }
 
-export function getUserById(userId) {
-  const db = getDb();
-  const row = db
-    .prepare(`SELECT ${SAFE_USER_COLUMNS} FROM users WHERE user_id = ?`)
-    .get(userId);
+export async function getUserById(userId) {
+  const row = await dbGet(
+    `SELECT ${SAFE_USER_COLUMNS} FROM users WHERE user_id = ?`,
+    [userId]
+  );
 
   if (!row) {
     throw new AppError(404, 'Staff account not found.');
@@ -61,33 +60,32 @@ export function getUserById(userId) {
   return formatUser(row);
 }
 
-export function createUser({ full_name, username, password, role }) {
-  const db = getDb();
+export async function createUser({ full_name, username, password, role }) {
   const normalizedUsername = username.trim();
 
-  const existing = db
-    .prepare('SELECT user_id FROM users WHERE username = ?')
-    .get(normalizedUsername);
+  const existing = await dbGet('SELECT user_id FROM users WHERE username = ?', [
+    normalizedUsername,
+  ]);
   if (existing) {
     throw new AppError(409, 'Username is already taken.');
   }
 
   const passwordHash = bcrypt.hashSync(password, 10);
-  const result = db
-    .prepare(
-      `INSERT INTO users (full_name, username, password_hash, role, is_active)
-       VALUES (?, ?, ?, ?, 1)`
-    )
-    .run(full_name.trim(), normalizedUsername, passwordHash, role);
+  const newId = await dbInsert(
+    `INSERT INTO users (full_name, username, password_hash, role, is_active)
+     VALUES (?, ?, ?, ?, 1)`,
+    [full_name.trim(), normalizedUsername, passwordHash, role],
+    'user_id'
+  );
 
-  return getUserById(Number(result.lastInsertRowid));
+  return getUserById(newId);
 }
 
-export function updateUser(targetUserId, actingUserId, data) {
-  const db = getDb();
-  const existing = db
-    .prepare(`SELECT ${SAFE_USER_COLUMNS} FROM users WHERE user_id = ?`)
-    .get(targetUserId);
+export async function updateUser(targetUserId, actingUserId, data) {
+  const existing = await dbGet(
+    `SELECT ${SAFE_USER_COLUMNS} FROM users WHERE user_id = ?`,
+    [targetUserId]
+  );
 
   if (!existing) {
     throw new AppError(404, 'Staff account not found.');
@@ -97,9 +95,8 @@ export function updateUser(targetUserId, actingUserId, data) {
   const nextUsername = data.username !== undefined ? data.username.trim() : existing.username;
   const nextRole = data.role !== undefined ? data.role : existing.role;
   const nextIsActive =
-    data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active;
+    data.is_active !== undefined ? (data.is_active ? 1 : 0) : Number(existing.is_active);
 
-  // Prevent Admin from deactivating or demoting their own active account
   if (targetUserId === actingUserId) {
     if (nextIsActive === 0) {
       throw new AppError(400, 'You cannot deactivate your own account.');
@@ -109,21 +106,24 @@ export function updateUser(targetUserId, actingUserId, data) {
     }
   }
 
-  // Ensure at least one active Admin remains in the system
-  if (existing.role === 'Admin' && existing.is_active === 1 && (nextRole !== 'Admin' || nextIsActive === 0)) {
-    const activeAdminCount = db
-      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin' AND is_active = 1`)
-      .get().cnt;
-    if (activeAdminCount <= 1) {
+  if (
+    existing.role === 'Admin' &&
+    Number(existing.is_active) === 1 &&
+    (nextRole !== 'Admin' || nextIsActive === 0)
+  ) {
+    const row = await dbGet(
+      `SELECT COUNT(*) AS cnt FROM users WHERE role = 'Admin' AND is_active = 1`
+    );
+    if (Number(row.cnt) <= 1) {
       throw new AppError(400, 'At least one active Admin account must remain.');
     }
   }
 
-  // Check duplicate username if changed
   if (nextUsername !== existing.username) {
-    const dup = db
-      .prepare('SELECT user_id FROM users WHERE username = ? AND user_id != ?')
-      .get(nextUsername, targetUserId);
+    const dup = await dbGet(
+      'SELECT user_id FROM users WHERE username = ? AND user_id != ?',
+      [nextUsername, targetUserId]
+    );
     if (dup) {
       throw new AppError(409, 'Username is already taken.');
     }
@@ -131,22 +131,24 @@ export function updateUser(targetUserId, actingUserId, data) {
 
   if (data.password) {
     const passwordHash = bcrypt.hashSync(data.password, 10);
-    db.prepare(
+    await dbRun(
       `UPDATE users
        SET full_name = ?, username = ?, role = ?, is_active = ?, password_hash = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE user_id = ?`
-    ).run(nextFullName, nextUsername, nextRole, nextIsActive, passwordHash, targetUserId);
+       WHERE user_id = ?`,
+      [nextFullName, nextUsername, nextRole, nextIsActive, passwordHash, targetUserId]
+    );
   } else {
-    db.prepare(
+    await dbRun(
       `UPDATE users
        SET full_name = ?, username = ?, role = ?, is_active = ?, updated_at = CURRENT_TIMESTAMP
-       WHERE user_id = ?`
-    ).run(nextFullName, nextUsername, nextRole, nextIsActive, targetUserId);
+       WHERE user_id = ?`,
+      [nextFullName, nextUsername, nextRole, nextIsActive, targetUserId]
+    );
   }
 
   return getUserById(targetUserId);
 }
 
-export function deactivateUser(targetUserId, actingUserId) {
+export async function deactivateUser(targetUserId, actingUserId) {
   return updateUser(targetUserId, actingUserId, { is_active: false });
 }

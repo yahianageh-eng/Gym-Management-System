@@ -1,14 +1,19 @@
-import { getDb, withTransaction } from '../db/connection.js';
+import {
+  dbAll,
+  dbGet,
+  dbRun,
+  dialect,
+  withTransactionAsync,
+} from '../db/connection.js';
 import { syncExpiredSubscriptions } from '../db/expirySync.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { addDaysISO, roundMoney, todayISO } from '../utils/helpers.js';
 
-function getWarningDays() {
-  const db = getDb();
-  const row = db
-    .prepare('SELECT expiry_warning_days FROM gym_settings WHERE setting_id = 1')
-    .get();
-  return row ? row.expiry_warning_days : 7;
+async function getWarningDays() {
+  const row = await dbGet(
+    'SELECT expiry_warning_days FROM gym_settings WHERE setting_id = 1'
+  );
+  return row ? Number(row.expiry_warning_days) : 7;
 }
 
 function enrichSubscription(row, warningDays) {
@@ -17,7 +22,7 @@ function enrichSubscription(row, warningDays) {
   const balance = roundMoney(Math.max(0, price - paid));
   const daysRemaining =
     row.days_remaining !== null && row.days_remaining !== undefined
-      ? Math.ceil(row.days_remaining)
+      ? Math.ceil(Number(row.days_remaining))
       : null;
 
   const isExpiringSoon =
@@ -33,7 +38,7 @@ function enrichSubscription(row, warningDays) {
     member_phone: row.member_phone,
     plan_id: row.plan_id,
     plan_name: row.plan_name,
-    duration_days: row.duration_days,
+    duration_days: Number(row.duration_days),
     start_date: row.start_date,
     end_date: row.end_date,
     price_snapshot: price,
@@ -51,35 +56,39 @@ function enrichSubscription(row, warningDays) {
   };
 }
 
-const BASE_SUBSCRIPTION_SELECT = `
-  SELECT
-    s.*,
-    m.full_name AS member_name,
-    m.phone AS member_phone,
-    p.plan_name,
-    p.duration_days,
-    u.full_name AS created_by_name,
-    CAST(julianday(s.end_date) - julianday(date('now')) AS INTEGER) AS days_remaining,
-    COALESCE((
-      SELECT SUM(pay.amount)
-      FROM payments pay
-      WHERE pay.subscription_id = s.subscription_id AND pay.payment_status = 'Completed'
-    ), 0) AS paid_amount
-  FROM subscriptions s
-  JOIN members m ON m.member_id = s.member_id
-  JOIN membership_plans p ON p.plan_id = s.plan_id
-  JOIN users u ON u.user_id = s.created_by
-`;
+function baseSubscriptionSelect() {
+  return `
+    SELECT
+      s.*,
+      m.full_name AS member_name,
+      m.phone AS member_phone,
+      p.plan_name,
+      p.duration_days,
+      u.full_name AS created_by_name,
+      ${dialect.daysRemainingSql('s.end_date')} AS days_remaining,
+      COALESCE((
+        SELECT SUM(pay.amount)
+        FROM payments pay
+        WHERE pay.subscription_id = s.subscription_id AND pay.payment_status = 'Completed'
+      ), 0) AS paid_amount
+    FROM subscriptions s
+    JOIN members m ON m.member_id = s.member_id
+    JOIN membership_plans p ON p.plan_id = s.plan_id
+    JOIN users u ON u.user_id = s.created_by
+  `;
+}
 
-export function listSubscriptions({ search, status, plan_id, member_id } = {}) {
-  syncExpiredSubscriptions();
-  const db = getDb();
-  const warningDays = getWarningDays();
+export async function listSubscriptions({ search, status, plan_id, member_id } = {}) {
+  await syncExpiredSubscriptions();
+  const warningDays = await getWarningDays();
   const conditions = [];
   const params = [];
+  const like = dialect.like();
 
   if (search && search.trim()) {
-    conditions.push('(m.full_name LIKE ? OR m.phone LIKE ? OR p.plan_name LIKE ?)');
+    conditions.push(
+      `(m.full_name ${like} ? OR m.phone ${like} ? OR p.plan_name ${like} ?)`
+    );
     const pattern = `%${search.trim()}%`;
     params.push(pattern, pattern, pattern);
   }
@@ -94,7 +103,7 @@ export function listSubscriptions({ search, status, plan_id, member_id } = {}) {
   if (status) {
     if (status === 'Expiring Soon') {
       conditions.push(
-        `s.status = 'Active' AND s.end_date >= date('now') AND s.end_date <= date('now', '+' || ? || ' days')`
+        `s.status = 'Active' AND s.end_date >= ${dialect.todaySql()} AND s.end_date <= ${dialect.datePlusDaysSql()}`
       );
       params.push(warningDays);
     } else if (['Active', 'Expired', 'Cancelled'].includes(status)) {
@@ -104,39 +113,37 @@ export function listSubscriptions({ search, status, plan_id, member_id } = {}) {
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const rows = db
-    .prepare(
-      `${BASE_SUBSCRIPTION_SELECT}
-       ${whereClause}
-       ORDER BY s.subscription_id DESC`
-    )
-    .all(...params);
+  const rows = await dbAll(
+    `${baseSubscriptionSelect()}
+     ${whereClause}
+     ORDER BY s.subscription_id DESC`,
+    params
+  );
 
   return rows.map((row) => enrichSubscription(row, warningDays));
 }
 
-export function getSubscriptionById(subscriptionId) {
-  syncExpiredSubscriptions();
-  const db = getDb();
-  const warningDays = getWarningDays();
+export async function getSubscriptionById(subscriptionId) {
+  await syncExpiredSubscriptions();
+  const warningDays = await getWarningDays();
 
-  const row = db
-    .prepare(`${BASE_SUBSCRIPTION_SELECT} WHERE s.subscription_id = ?`)
-    .get(subscriptionId);
+  const row = await dbGet(
+    `${baseSubscriptionSelect()} WHERE s.subscription_id = ?`,
+    [subscriptionId]
+  );
 
   if (!row) {
     throw new AppError(404, 'Subscription not found.');
   }
 
-  const payments = db
-    .prepare(
-      `SELECT pay.*, u.full_name AS recorded_by_name
-       FROM payments pay
-       JOIN users u ON u.user_id = pay.recorded_by
-       WHERE pay.subscription_id = ?
-       ORDER BY pay.payment_date DESC, pay.payment_id DESC`
-    )
-    .all(subscriptionId);
+  const payments = await dbAll(
+    `SELECT pay.*, u.full_name AS recorded_by_name
+     FROM payments pay
+     JOIN users u ON u.user_id = pay.recorded_by
+     WHERE pay.subscription_id = ?
+     ORDER BY pay.payment_date DESC, pay.payment_id DESC`,
+    [subscriptionId]
+  );
 
   return {
     subscription: enrichSubscription(row, warningDays),
@@ -144,14 +151,14 @@ export function getSubscriptionById(subscriptionId) {
   };
 }
 
-export function createSubscription(data, actingUserId) {
-  syncExpiredSubscriptions();
+export async function createSubscription(data, actingUserId) {
+  await syncExpiredSubscriptions();
 
-  const created = withTransaction((db) => {
-    // BR-05: Member must exist and be Active
-    const member = db
-      .prepare('SELECT member_id, status FROM members WHERE member_id = ?')
-      .get(data.member_id);
+  const created = await withTransactionAsync(async (tx) => {
+    const member = await tx.get(
+      'SELECT member_id, status FROM members WHERE member_id = ?',
+      [data.member_id]
+    );
     if (!member) {
       throw new AppError(404, 'Member not found.');
     }
@@ -159,29 +166,25 @@ export function createSubscription(data, actingUserId) {
       throw new AppError(400, 'Cannot create a subscription for an inactive member.');
     }
 
-    // BR-05: Plan must exist and be Active
-    const plan = db
-      .prepare(
-        'SELECT plan_id, plan_name, duration_days, price, is_active FROM membership_plans WHERE plan_id = ?'
-      )
-      .get(data.plan_id);
+    const plan = await tx.get(
+      'SELECT plan_id, plan_name, duration_days, price, is_active FROM membership_plans WHERE plan_id = ?',
+      [data.plan_id]
+    );
     if (!plan) {
       throw new AppError(404, 'Membership plan not found.');
     }
-    if (plan.is_active !== 1) {
+    if (Number(plan.is_active) !== 1) {
       throw new AppError(400, 'Cannot assign a deactivated membership plan.');
     }
 
-    // BR-01: At most one Active subscription per member
-    const activeSub = db
-      .prepare(
-        `SELECT subscription_id, end_date FROM subscriptions WHERE member_id = ? AND status = 'Active'`
-      )
-      .get(data.member_id);
+    const activeSub = await tx.get(
+      `SELECT subscription_id, end_date FROM subscriptions WHERE member_id = ? AND status = 'Active'`,
+      [data.member_id]
+    );
 
     const startDate = data.start_date || todayISO();
-    const endDate = addDaysISO(startDate, plan.duration_days); // BR-02
-    const priceSnapshot = roundMoney(plan.price); // BR-03
+    const endDate = addDaysISO(startDate, plan.duration_days);
+    const priceSnapshot = roundMoney(plan.price);
     const initialStatus = endDate < todayISO() ? 'Expired' : 'Active';
 
     if (activeSub && initialStatus === 'Active') {
@@ -191,33 +194,32 @@ export function createSubscription(data, actingUserId) {
           'Member already has an active subscription. Use renew or cancel the existing subscription first.'
         );
       }
-      db.prepare(
+      await tx.run(
         `UPDATE subscriptions
          SET status = 'Expired', updated_at = CURRENT_TIMESTAMP
-         WHERE subscription_id = ?`
-      ).run(activeSub.subscription_id);
+         WHERE subscription_id = ?`,
+        [activeSub.subscription_id]
+      );
     }
 
-    const subResult = db
-      .prepare(
-        `INSERT INTO subscriptions (
-           member_id, plan_id, start_date, end_date, price_snapshot, status, created_by
-         ) VALUES (?, ?, ?, ?, ?, ?, ?)`
-      )
-      .run(
+    const subscriptionId = await tx.insert(
+      `INSERT INTO subscriptions (
+         member_id, plan_id, start_date, end_date, price_snapshot, status, created_by
+       ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
         data.member_id,
         data.plan_id,
         startDate,
         endDate,
         priceSnapshot,
         initialStatus,
-        actingUserId
-      );
+        actingUserId,
+      ],
+      'subscription_id'
+    );
 
-    const subscriptionId = Number(subResult.lastInsertRowid);
     let paymentId = null;
 
-    // Optional atomic inline payment
     if (data.payment) {
       const payAmount = roundMoney(data.payment.amount);
       if (payAmount <= 0) {
@@ -230,46 +232,47 @@ export function createSubscription(data, actingUserId) {
         );
       }
 
-      const payDate = data.payment.payment_date || new Date().toISOString().slice(0, 19).replace('T', ' ');
+      const payDate =
+        data.payment.payment_date ||
+        new Date().toISOString().slice(0, 19).replace('T', ' ');
       if (payDate.slice(0, 10) > todayISO()) {
         throw new AppError(400, 'Payment date cannot be in the future.');
       }
 
-      const payResult = db
-        .prepare(
-          `INSERT INTO payments (
-             subscription_id, amount, payment_date, payment_method, payment_status,
-             reference_number, recorded_by, notes
-           ) VALUES (?, ?, ?, ?, 'Completed', ?, ?, ?)`
-        )
-        .run(
+      paymentId = await tx.insert(
+        `INSERT INTO payments (
+           subscription_id, amount, payment_date, payment_method, payment_status,
+           reference_number, recorded_by, notes
+         ) VALUES (?, ?, ?, ?, 'Completed', ?, ?, ?)`,
+        [
           subscriptionId,
           payAmount,
           payDate,
           data.payment.payment_method,
           data.payment.reference_number ? data.payment.reference_number.trim() : null,
           actingUserId,
-          data.payment.notes ? data.payment.notes.trim() : null
-        );
-      paymentId = Number(payResult.lastInsertRowid);
+          data.payment.notes ? data.payment.notes.trim() : null,
+        ],
+        'payment_id'
+      );
     }
 
     return { subscriptionId, paymentId };
   });
 
-  const detail = getSubscriptionById(created.subscriptionId);
+  const detail = await getSubscriptionById(created.subscriptionId);
   return {
     ...detail,
     payment_id: created.paymentId,
   };
 }
 
-export function renewSubscription(subscriptionId, data, actingUserId) {
-  syncExpiredSubscriptions();
-  const db = getDb();
-  const current = db
-    .prepare('SELECT * FROM subscriptions WHERE subscription_id = ?')
-    .get(subscriptionId);
+export async function renewSubscription(subscriptionId, data, actingUserId) {
+  await syncExpiredSubscriptions();
+  const current = await dbGet(
+    'SELECT * FROM subscriptions WHERE subscription_id = ?',
+    [subscriptionId]
+  );
 
   if (!current) {
     throw new AppError(404, 'Subscription to renew not found.');
@@ -292,12 +295,12 @@ export function renewSubscription(subscriptionId, data, actingUserId) {
   );
 }
 
-export function updateSubscription(subscriptionId, data, actingUser) {
-  syncExpiredSubscriptions();
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT * FROM subscriptions WHERE subscription_id = ?')
-    .get(subscriptionId);
+export async function updateSubscription(subscriptionId, data, actingUser) {
+  await syncExpiredSubscriptions();
+  const existing = await dbGet(
+    'SELECT * FROM subscriptions WHERE subscription_id = ?',
+    [subscriptionId]
+  );
 
   if (!existing) {
     throw new AppError(404, 'Subscription not found.');
@@ -318,11 +321,12 @@ export function updateSubscription(subscriptionId, data, actingUser) {
     throw new AppError(400, 'Subscription is already cancelled.');
   }
 
-  db.prepare(
+  await dbRun(
     `UPDATE subscriptions
      SET end_date = ?, status = ?, updated_at = CURRENT_TIMESTAMP
-     WHERE subscription_id = ?`
-  ).run(nextEndDate, nextStatus, subscriptionId);
+     WHERE subscription_id = ?`,
+    [nextEndDate, nextStatus, subscriptionId]
+  );
 
   return getSubscriptionById(subscriptionId);
 }

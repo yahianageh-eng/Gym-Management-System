@@ -34,9 +34,9 @@ const updateStatusSchema = z.object({
     .max(255),
 });
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const result = listPayments({
+    const result = await listPayments({
       search: req.query.search,
       payment_method: req.query.payment_method,
       payment_status: req.query.payment_status,
@@ -51,32 +51,31 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id/receipt', (req, res, next) => {
+router.get('/:id/receipt', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'payment ID');
-    const result = getPaymentReceipt(id);
+    const result = await getPaymentReceipt(id);
     res.json(result);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const data = recordPaymentSchema.parse(req.body);
-    const result = recordPayment(data, req.user.user_id);
+    const result = await recordPayment(data, req.user.user_id);
     res.status(201).json(result);
   } catch (err) {
     next(err);
   }
 });
 
-// Admin only: Refund or Void a payment (never hard-delete)
-router.patch('/:id/status', requireRole('Admin'), (req, res, next) => {
+router.patch('/:id/status', requireRole('Admin'), async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'payment ID');
     const data = updateStatusSchema.parse(req.body);
-    const result = updatePaymentStatus(id, data);
+    const result = await updatePaymentStatus(id, data);
     res.json({ message: `Payment marked as ${data.payment_status}.`, ...result });
   } catch (err) {
     next(err);

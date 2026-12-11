@@ -5,9 +5,9 @@ import { getDashboardData } from '../services/dashboardService.js';
 const router = Router();
 router.use(authenticate);
 
-router.get('/', (_req, res, next) => {
+router.get('/', async (_req, res, next) => {
   try {
-    const data = getDashboardData();
+    const data = await getDashboardData();
     res.json(data);
   } catch (err) {
     next(err);

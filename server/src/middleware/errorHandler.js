@@ -31,23 +31,24 @@ export function errorHandler(err, _req, res, _next) {
     });
   }
 
-  // Handle SQLite constraint errors safely without leaking raw SQL
-  if (err && typeof err.message === 'string') {
-    if (err.message.includes('UNIQUE constraint failed')) {
-      return res.status(409).json({
-        error: 'A record with this unique value already exists.',
-      });
-    }
-    if (err.message.includes('FOREIGN KEY constraint failed')) {
-      return res.status(409).json({
-        error: 'Operation violates a related record constraint.',
-      });
-    }
-    if (err.message.includes('CHECK constraint failed')) {
-      return res.status(400).json({
-        error: 'Provided data violates database validation rules.',
-      });
-    }
+  // Handle PostgreSQL & SQLite constraint errors safely without leaking raw SQL
+  const pgCode = err?.code;
+  const msg = typeof err?.message === 'string' ? err.message : '';
+
+  if (pgCode === '23505' || msg.includes('UNIQUE constraint failed')) {
+    return res.status(409).json({
+      error: 'A record with this unique value already exists.',
+    });
+  }
+  if (pgCode === '23503' || msg.includes('FOREIGN KEY constraint failed')) {
+    return res.status(409).json({
+      error: 'Operation violates a related record constraint.',
+    });
+  }
+  if (pgCode === '23514' || msg.includes('CHECK constraint failed')) {
+    return res.status(400).json({
+      error: 'Provided data violates database validation rules.',
+    });
   }
 
   console.error('[Server Error]', err);

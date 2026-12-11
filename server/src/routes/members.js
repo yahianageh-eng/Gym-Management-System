@@ -46,9 +46,9 @@ const updateMemberSchema = createMemberSchema.partial().extend({
   status: z.enum(['Active', 'Inactive']).optional(),
 });
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const members = listMembers({
+    const members = await listMembers({
       search: req.query.search,
       status: req.query.status,
     });
@@ -58,40 +58,40 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
-    const detail = getMemberDetail(parsePositiveInt(req.params.id, 'member ID'));
+    const detail = await getMemberDetail(parsePositiveInt(req.params.id, 'member ID'));
     res.json(detail);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const data = createMemberSchema.parse(req.body);
-    const member = createMember(data);
+    const member = await createMember(data);
     res.status(201).json({ member });
   } catch (err) {
     next(err);
   }
 });
 
-router.put('/:id', (req, res, next) => {
+router.put('/:id', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'member ID');
     const data = updateMemberSchema.parse(req.body);
-    const member = updateMember(id, data);
+    const member = await updateMember(id, data);
     res.json({ member });
   } catch (err) {
     next(err);
   }
 });
 
-router.delete('/:id', (req, res, next) => {
+router.delete('/:id', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'member ID');
-    const member = deactivateMember(id);
+    const member = await deactivateMember(id);
     res.json({ message: 'Member deactivated.', member });
   } catch (err) {
     next(err);

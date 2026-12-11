@@ -12,8 +12,6 @@ import {
 } from '../services/usersService.js';
 
 const router = Router();
-
-// All Staff User management routes are strictly Admin-only
 router.use(authenticate, requireRole('Admin'));
 
 const createUserSchema = z.object({
@@ -59,9 +57,9 @@ function parseId(param) {
   return id;
 }
 
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const users = listUsers({
+    const users = await listUsers({
       search: req.query.search,
       role: req.query.role,
       is_active: req.query.is_active,
@@ -72,38 +70,38 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
-    const user = getUserById(parseId(req.params.id));
+    const user = await getUserById(parseId(req.params.id));
     res.json({ user });
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/', (req, res, next) => {
+router.post('/', async (req, res, next) => {
   try {
     const data = createUserSchema.parse(req.body);
-    const user = createUser(data);
+    const user = await createUser(data);
     res.status(201).json({ user });
   } catch (err) {
     next(err);
   }
 });
 
-router.put('/:id', (req, res, next) => {
+router.put('/:id', async (req, res, next) => {
   try {
     const data = updateUserSchema.parse(req.body);
-    const user = updateUser(parseId(req.params.id), req.user.user_id, data);
+    const user = await updateUser(parseId(req.params.id), req.user.user_id, data);
     res.json({ user });
   } catch (err) {
     next(err);
   }
 });
 
-router.delete('/:id', (req, res, next) => {
+router.delete('/:id', async (req, res, next) => {
   try {
-    const user = deactivateUser(parseId(req.params.id), req.user.user_id);
+    const user = await deactivateUser(parseId(req.params.id), req.user.user_id);
     res.json({ message: 'Staff account deactivated.', user });
   } catch (err) {
     next(err);

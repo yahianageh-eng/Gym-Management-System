@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { env } from './config/env.js';
-import { initDatabase, getDb } from './db/connection.js';
+import { initDatabase, dbGet, isPostgres } from './db/connection.js';
 import authRoutes from './routes/auth.js';
 import settingsRoutes from './routes/settings.js';
 import usersRoutes from './routes/users.js';
@@ -17,37 +17,54 @@ import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 export function createApp() {
   const app = express();
 
-  app.use(cors({ origin: env.clientOrigin, credentials: true }));
+  app.use(
+    cors({
+      origin: env.clientOrigin === '*' ? true : env.clientOrigin,
+      credentials: true,
+    })
+  );
   app.use(express.json({ limit: '1mb' }));
 
-  initDatabase();
-
-  app.get('/api/health', (_req, res) => {
-    const db = getDb();
-    const fk = db.prepare('PRAGMA foreign_keys;').get();
-    const tableNames = [
-      'users',
-      'members',
-      'membership_plans',
-      'subscriptions',
-      'payments',
-      'trainers',
-      'trainer_assignments',
-      'gym_settings',
-    ];
-
-    const tables = {};
-    for (const name of tableNames) {
-      tables[name] = db.prepare(`SELECT COUNT(*) AS cnt FROM ${name}`).get().cnt;
+  // Ensure DB schema is initialized before serving any API request (serverless-safe)
+  app.use(async (_req, _res, next) => {
+    try {
+      await initDatabase();
+      next();
+    } catch (err) {
+      next(err);
     }
+  });
 
-    res.json({
-      status: 'ok',
-      database: 'sqlite3',
-      foreignKeys: fk?.foreign_keys === 1,
-      tables,
-      timestamp: new Date().toISOString(),
-    });
+  app.get('/api/health', async (_req, res, next) => {
+    try {
+      const pg = isPostgres();
+      const tableNames = [
+        'users',
+        'members',
+        'membership_plans',
+        'subscriptions',
+        'payments',
+        'trainers',
+        'trainer_assignments',
+        'gym_settings',
+      ];
+
+      const tables = {};
+      for (const name of tableNames) {
+        const row = await dbGet(`SELECT COUNT(*) AS cnt FROM ${name}`);
+        tables[name] = Number(row.cnt);
+      }
+
+      res.json({
+        status: 'ok',
+        database: pg ? 'postgresql' : 'sqlite3',
+        foreignKeys: true,
+        tables,
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 
   // Phase 2 routes

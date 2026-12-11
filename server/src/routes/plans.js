@@ -36,10 +36,9 @@ const updatePlanSchema = createPlanSchema.partial().extend({
   is_active: z.boolean().optional(),
 });
 
-// Staff & Admin can read plans
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const plans = listPlans({
+    const plans = await listPlans({
       search: req.query.search,
       is_active: req.query.is_active,
     });
@@ -49,42 +48,41 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
-    const plan = getPlanById(parsePositiveInt(req.params.id, 'plan ID'));
+    const plan = await getPlanById(parsePositiveInt(req.params.id, 'plan ID'));
     res.json({ plan });
   } catch (err) {
     next(err);
   }
 });
 
-// Admin only for creating, updating, and deactivating/deleting plans
-router.post('/', requireRole('Admin'), (req, res, next) => {
+router.post('/', requireRole('Admin'), async (req, res, next) => {
   try {
     const data = createPlanSchema.parse(req.body);
-    const plan = createPlan(data);
+    const plan = await createPlan(data);
     res.status(201).json({ plan });
   } catch (err) {
     next(err);
   }
 });
 
-router.put('/:id', requireRole('Admin'), (req, res, next) => {
+router.put('/:id', requireRole('Admin'), async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'plan ID');
     const data = updatePlanSchema.parse(req.body);
-    const plan = updatePlan(id, data);
+    const plan = await updatePlan(id, data);
     res.json({ plan });
   } catch (err) {
     next(err);
   }
 });
 
-router.delete('/:id', requireRole('Admin'), (req, res, next) => {
+router.delete('/:id', requireRole('Admin'), async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'plan ID');
     const hard = req.query.hard === 'true';
-    const result = deleteOrDeactivatePlan(id, { hard });
+    const result = await deleteOrDeactivatePlan(id, { hard });
     res.json({
       message: result.deleted
         ? 'Membership plan deleted.'

@@ -1,4 +1,4 @@
-import { getDb } from '../db/connection.js';
+import { dbAll, dbGet, dbInsert, dbRun, dialect } from '../db/connection.js';
 import { syncExpiredSubscriptions } from '../db/expirySync.js';
 import { AppError } from '../middleware/errorHandler.js';
 import { roundMoney } from '../utils/helpers.js';
@@ -8,24 +8,24 @@ function formatPlan(row) {
     plan_id: row.plan_id,
     plan_name: row.plan_name,
     description: row.description,
-    duration_days: row.duration_days,
+    duration_days: Number(row.duration_days),
     price: roundMoney(row.price),
-    is_active: Boolean(row.is_active),
-    active_subscribers: row.active_subscribers ?? 0,
-    total_subscriptions: row.total_subscriptions ?? 0,
+    is_active: Boolean(Number(row.is_active)),
+    active_subscribers: Number(row.active_subscribers ?? 0),
+    total_subscriptions: Number(row.total_subscriptions ?? 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
 }
 
-export function listPlans({ search, is_active } = {}) {
-  syncExpiredSubscriptions();
-  const db = getDb();
+export async function listPlans({ search, is_active } = {}) {
+  await syncExpiredSubscriptions();
   const conditions = [];
   const params = [];
+  const like = dialect.like();
 
   if (search && search.trim()) {
-    conditions.push('(p.plan_name LIKE ? OR p.description LIKE ?)');
+    conditions.push(`(p.plan_name ${like} ? OR p.description ${like} ?)`);
     const pattern = `%${search.trim()}%`;
     params.push(pattern, pattern);
   }
@@ -36,38 +36,35 @@ export function listPlans({ search, is_active } = {}) {
   }
 
   const whereClause = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  const rows = db
-    .prepare(
-      `SELECT
-         p.*,
-         COUNT(CASE WHEN s.status = 'Active' THEN 1 END) AS active_subscribers,
-         COUNT(s.subscription_id) AS total_subscriptions
-       FROM membership_plans p
-       LEFT JOIN subscriptions s ON s.plan_id = p.plan_id
-       ${whereClause}
-       GROUP BY p.plan_id
-       ORDER BY p.is_active DESC, p.price ASC`
-    )
-    .all(...params);
+  const rows = await dbAll(
+    `SELECT
+       p.*,
+       COUNT(CASE WHEN s.status = 'Active' THEN 1 END) AS active_subscribers,
+       COUNT(s.subscription_id) AS total_subscriptions
+     FROM membership_plans p
+     LEFT JOIN subscriptions s ON s.plan_id = p.plan_id
+     ${whereClause}
+     GROUP BY p.plan_id
+     ORDER BY p.is_active DESC, p.price ASC`,
+    params
+  );
 
   return rows.map(formatPlan);
 }
 
-export function getPlanById(planId) {
-  syncExpiredSubscriptions();
-  const db = getDb();
-  const row = db
-    .prepare(
-      `SELECT
-         p.*,
-         COUNT(CASE WHEN s.status = 'Active' THEN 1 END) AS active_subscribers,
-         COUNT(s.subscription_id) AS total_subscriptions
-       FROM membership_plans p
-       LEFT JOIN subscriptions s ON s.plan_id = p.plan_id
-       WHERE p.plan_id = ?
-       GROUP BY p.plan_id`
-    )
-    .get(planId);
+export async function getPlanById(planId) {
+  await syncExpiredSubscriptions();
+  const row = await dbGet(
+    `SELECT
+       p.*,
+       COUNT(CASE WHEN s.status = 'Active' THEN 1 END) AS active_subscribers,
+       COUNT(s.subscription_id) AS total_subscriptions
+     FROM membership_plans p
+     LEFT JOIN subscriptions s ON s.plan_id = p.plan_id
+     WHERE p.plan_id = ?
+     GROUP BY p.plan_id`,
+    [planId]
+  );
 
   if (!row) {
     throw new AppError(404, 'Membership plan not found.');
@@ -75,37 +72,37 @@ export function getPlanById(planId) {
   return formatPlan(row);
 }
 
-export function createPlan({ plan_name, description, duration_days, price }) {
-  const db = getDb();
+export async function createPlan({ plan_name, description, duration_days, price }) {
   const normalizedName = plan_name.trim();
 
-  const dup = db
-    .prepare('SELECT plan_id FROM membership_plans WHERE lower(plan_name) = lower(?)')
-    .get(normalizedName);
+  const dup = await dbGet(
+    'SELECT plan_id FROM membership_plans WHERE lower(plan_name) = lower(?)',
+    [normalizedName]
+  );
   if (dup) {
     throw new AppError(409, 'A membership plan with this name already exists.');
   }
 
-  const result = db
-    .prepare(
-      `INSERT INTO membership_plans (plan_name, description, duration_days, price, is_active)
-       VALUES (?, ?, ?, ?, 1)`
-    )
-    .run(
+  const newId = await dbInsert(
+    `INSERT INTO membership_plans (plan_name, description, duration_days, price, is_active)
+     VALUES (?, ?, ?, ?, 1)`,
+    [
       normalizedName,
       description ? description.trim() : null,
       duration_days,
-      roundMoney(price)
-    );
+      roundMoney(price),
+    ],
+    'plan_id'
+  );
 
-  return getPlanById(Number(result.lastInsertRowid));
+  return getPlanById(newId);
 }
 
-export function updatePlan(planId, data) {
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT * FROM membership_plans WHERE plan_id = ?')
-    .get(planId);
+export async function updatePlan(planId, data) {
+  const existing = await dbGet(
+    'SELECT * FROM membership_plans WHERE plan_id = ?',
+    [planId]
+  );
 
   if (!existing) {
     throw new AppError(404, 'Membership plan not found.');
@@ -114,11 +111,10 @@ export function updatePlan(planId, data) {
   const nextName =
     data.plan_name !== undefined ? data.plan_name.trim() : existing.plan_name;
   if (nextName.toLowerCase() !== existing.plan_name.toLowerCase()) {
-    const dup = db
-      .prepare(
-        'SELECT plan_id FROM membership_plans WHERE lower(plan_name) = lower(?) AND plan_id != ?'
-      )
-      .get(nextName, planId);
+    const dup = await dbGet(
+      'SELECT plan_id FROM membership_plans WHERE lower(plan_name) = lower(?) AND plan_id != ?',
+      [nextName, planId]
+    );
     if (dup) {
       throw new AppError(409, 'A membership plan with this name already exists.');
     }
@@ -135,9 +131,9 @@ export function updatePlan(planId, data) {
   const nextPrice =
     data.price !== undefined ? roundMoney(data.price) : existing.price;
   const nextActive =
-    data.is_active !== undefined ? (data.is_active ? 1 : 0) : existing.is_active;
+    data.is_active !== undefined ? (data.is_active ? 1 : 0) : Number(existing.is_active);
 
-  db.prepare(
+  await dbRun(
     `UPDATE membership_plans
      SET plan_name = ?,
          description = ?,
@@ -145,42 +141,39 @@ export function updatePlan(planId, data) {
          price = ?,
          is_active = ?,
          updated_at = CURRENT_TIMESTAMP
-     WHERE plan_id = ?`
-  ).run(nextName, nextDesc, nextDuration, nextPrice, nextActive, planId);
+     WHERE plan_id = ?`,
+    [nextName, nextDesc, nextDuration, nextPrice, nextActive, planId]
+  );
 
   return getPlanById(planId);
 }
 
-/**
- * Soft-deactivates a plan if it has linked subscriptions (protecting ON DELETE RESTRICT
- * and historical records), or deactivates it cleanly for archival.
- * If `hard=true` is requested on a plan with linked subscriptions, rejects with 409.
- */
-export function deleteOrDeactivatePlan(planId, { hard = false } = {}) {
-  const db = getDb();
-  const existing = db
-    .prepare('SELECT plan_id FROM membership_plans WHERE plan_id = ?')
-    .get(planId);
+export async function deleteOrDeactivatePlan(planId, { hard = false } = {}) {
+  const existing = await dbGet(
+    'SELECT plan_id FROM membership_plans WHERE plan_id = ?',
+    [planId]
+  );
 
   if (!existing) {
     throw new AppError(404, 'Membership plan not found.');
   }
 
-  const linkedCount = db
-    .prepare('SELECT COUNT(*) AS cnt FROM subscriptions WHERE plan_id = ?')
-    .get(planId).cnt;
+  const linked = await dbGet(
+    'SELECT COUNT(*) AS cnt FROM subscriptions WHERE plan_id = ?',
+    [planId]
+  );
 
   if (hard) {
-    if (linkedCount > 0) {
+    if (Number(linked.cnt) > 0) {
       throw new AppError(
         409,
         'Cannot delete a membership plan linked to existing subscriptions. Deactivate it instead.'
       );
     }
-    db.prepare('DELETE FROM membership_plans WHERE plan_id = ?').run(planId);
+    await dbRun('DELETE FROM membership_plans WHERE plan_id = ?', [planId]);
     return { deleted: true, plan_id: planId };
   }
 
-  const plan = updatePlan(planId, { is_active: false });
+  const plan = await updatePlan(planId, { is_active: false });
   return { deleted: false, deactivated: true, plan };
 }

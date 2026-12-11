@@ -8,13 +8,11 @@ import {
 } from '../services/reportsService.js';
 
 const router = Router();
-
-// Reports & Analytics are strictly Admin-only
 router.use(authenticate, requireRole('Admin'));
 
-router.get('/revenue', (req, res, next) => {
+router.get('/revenue', async (req, res, next) => {
   try {
-    const data = getRevenueReport({
+    const data = await getRevenueReport({
       start_date: req.query.start_date,
       end_date: req.query.end_date,
     });
@@ -24,9 +22,9 @@ router.get('/revenue', (req, res, next) => {
   }
 });
 
-router.get('/subscriptions', (req, res, next) => {
+router.get('/subscriptions', async (req, res, next) => {
   try {
-    const data = getSubscriptionsReport({
+    const data = await getSubscriptionsReport({
       start_date: req.query.start_date,
       end_date: req.query.end_date,
     });
@@ -36,9 +34,9 @@ router.get('/subscriptions', (req, res, next) => {
   }
 });
 
-router.get('/trainers', (_req, res, next) => {
+router.get('/trainers', async (_req, res, next) => {
   try {
-    const data = getTrainerWorkloadReport();
+    const data = await getTrainerWorkloadReport();
     res.json(data);
   } catch (err) {
     next(err);

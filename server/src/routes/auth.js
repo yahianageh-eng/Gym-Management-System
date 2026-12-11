@@ -22,10 +22,10 @@ const changePasswordSchema = z.object({
     .max(128, 'New password is too long.'),
 });
 
-router.post('/login', (req, res, next) => {
+router.post('/login', async (req, res, next) => {
   try {
     const data = loginSchema.parse(req.body);
-    const result = loginUser(data);
+    const result = await loginUser(data);
     res.json(result);
   } catch (err) {
     next(err);
@@ -45,10 +45,10 @@ router.get('/me', authenticate, (req, res) => {
   res.json({ user: req.user });
 });
 
-router.put('/change-password', authenticate, (req, res, next) => {
+router.put('/change-password', authenticate, async (req, res, next) => {
   try {
     const data = changePasswordSchema.parse(req.body);
-    const result = changeOwnPassword(req.user.user_id, data);
+    const result = await changeOwnPassword(req.user.user_id, data);
     res.json(result);
   } catch (err) {
     next(err);

@@ -51,10 +51,9 @@ const endAssignmentSchema = z.object({
   notes: z.string().trim().max(255).nullable().optional(),
 });
 
-// Assignments endpoints registered before /:id
-router.get('/assignments', (req, res, next) => {
+router.get('/assignments', async (req, res, next) => {
   try {
-    const assignments = listAssignments({
+    const assignments = await listAssignments({
       status: req.query.status,
       trainer_id: req.query.trainer_id,
       member_id: req.query.member_id,
@@ -65,31 +64,30 @@ router.get('/assignments', (req, res, next) => {
   }
 });
 
-router.post('/assignments', (req, res, next) => {
+router.post('/assignments', async (req, res, next) => {
   try {
     const data = assignTrainerSchema.parse(req.body);
-    const assignment = assignTrainer(data);
+    const assignment = await assignTrainer(data);
     res.status(201).json({ assignment });
   } catch (err) {
     next(err);
   }
 });
 
-router.patch('/assignments/:assignmentId/end', (req, res, next) => {
+router.patch('/assignments/:assignmentId/end', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.assignmentId, 'assignment ID');
     const data = endAssignmentSchema.parse(req.body || {});
-    const assignment = endTrainerAssignment(id, data);
+    const assignment = await endTrainerAssignment(id, data);
     res.json({ message: 'Trainer assignment ended.', assignment });
   } catch (err) {
     next(err);
   }
 });
 
-// Trainers read endpoints (Staff & Admin)
-router.get('/', (req, res, next) => {
+router.get('/', async (req, res, next) => {
   try {
-    const trainers = listTrainers({
+    const trainers = await listTrainers({
       search: req.query.search,
       status: req.query.status,
     });
@@ -99,42 +97,41 @@ router.get('/', (req, res, next) => {
   }
 });
 
-router.get('/:id', (req, res, next) => {
+router.get('/:id', async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'trainer ID');
-    const detail = getTrainerDetail(id);
+    const detail = await getTrainerDetail(id);
     res.json(detail);
   } catch (err) {
     next(err);
   }
 });
 
-// Trainers write endpoints (Admin only)
-router.post('/', requireRole('Admin'), (req, res, next) => {
+router.post('/', requireRole('Admin'), async (req, res, next) => {
   try {
     const data = createTrainerSchema.parse(req.body);
-    const trainer = createTrainer(data);
+    const trainer = await createTrainer(data);
     res.status(201).json({ trainer });
   } catch (err) {
     next(err);
   }
 });
 
-router.put('/:id', requireRole('Admin'), (req, res, next) => {
+router.put('/:id', requireRole('Admin'), async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'trainer ID');
     const data = updateTrainerSchema.parse(req.body);
-    const trainer = updateTrainer(id, data);
+    const trainer = await updateTrainer(id, data);
     res.json({ trainer });
   } catch (err) {
     next(err);
   }
 });
 
-router.delete('/:id', requireRole('Admin'), (req, res, next) => {
+router.delete('/:id', requireRole('Admin'), async (req, res, next) => {
   try {
     const id = parsePositiveInt(req.params.id, 'trainer ID');
-    const trainer = deactivateTrainer(id);
+    const trainer = await deactivateTrainer(id);
     res.json({ message: 'Trainer deactivated.', trainer });
   } catch (err) {
     next(err);

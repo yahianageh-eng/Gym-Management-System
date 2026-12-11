@@ -1,8 +1,8 @@
 import { initDatabase, closeDb, getDbPath } from './connection.js';
 
 try {
-  initDatabase();
+  await initDatabase();
   console.log(`Database schema initialized successfully at: ${getDbPath()}`);
 } finally {
-  closeDb();
+  await closeDb();
 }

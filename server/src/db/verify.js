@@ -23,8 +23,8 @@ function expectFailure(label, fn) {
   assert.equal(failed, true, `Expected failure did not happen: ${label}`);
 }
 
-function runVerification() {
-  initDatabase();
+async function runVerification() {
+  await initDatabase();
   const db = getDb();
 
   console.log('1. Checking PRAGMA foreign_keys...');
@@ -128,7 +128,7 @@ function runVerification() {
 }
 
 try {
-  runVerification();
+  await runVerification();
 } finally {
-  closeDb();
+  await closeDb();
 }

@@ -1,4 +1,4 @@
-import { getDb } from '../db/connection.js';
+import { dbAll, dbGet, dialect } from '../db/connection.js';
 import { syncExpiredSubscriptions } from '../db/expirySync.js';
 import { roundMoney } from '../utils/helpers.js';
 import { getGymSettings } from './settingsService.js';
@@ -15,78 +15,85 @@ function getLastSixMonthsKeys() {
   return keys;
 }
 
-export function getDashboardData() {
-  syncExpiredSubscriptions();
-  const db = getDb();
-  const settings = getGymSettings();
-  const warningDays = settings.expiry_warning_days;
+export async function getDashboardData() {
+  await syncExpiredSubscriptions();
+  const settings = await getGymSettings();
+  const warningDays = Number(settings.expiry_warning_days);
+  const todaySql = dialect.todaySql();
+  const datePlusDaysSql = dialect.datePlusDaysSql();
+  const payDateCol = dialect.dateOnlySql('payment_date');
+  const payYmCol = dialect.yearMonthSql('payment_date');
+  const currentYmSql = dialect.currentYearMonthSql();
 
-  const totalMembers = db.prepare('SELECT COUNT(*) AS cnt FROM members').get().cnt;
-  const activeMembers = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM members WHERE status = 'Active'`)
-    .get().cnt;
+  const totalMembers = Number(
+    (await dbGet('SELECT COUNT(*) AS cnt FROM members')).cnt
+  );
+  const activeMembers = Number(
+    (await dbGet(`SELECT COUNT(*) AS cnt FROM members WHERE status = 'Active'`)).cnt
+  );
+  const activeSubscriptions = Number(
+    (await dbGet(`SELECT COUNT(*) AS cnt FROM subscriptions WHERE status = 'Active'`))
+      .cnt
+  );
+  const expiredSubscriptions = Number(
+    (await dbGet(`SELECT COUNT(*) AS cnt FROM subscriptions WHERE status = 'Expired'`))
+      .cnt
+  );
+  const expiringSoonCount = Number(
+    (
+      await dbGet(
+        `SELECT COUNT(*) AS cnt
+         FROM subscriptions
+         WHERE status = 'Active'
+           AND end_date >= ${todaySql}
+           AND end_date <= ${datePlusDaysSql}`,
+        [warningDays]
+      )
+    ).cnt
+  );
 
-  const activeSubscriptions = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM subscriptions WHERE status = 'Active'`)
-    .get().cnt;
-
-  const expiredSubscriptions = db
-    .prepare(`SELECT COUNT(*) AS cnt FROM subscriptions WHERE status = 'Expired'`)
-    .get().cnt;
-
-  const expiringSoonCount = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM subscriptions
-       WHERE status = 'Active'
-         AND end_date >= date('now')
-         AND end_date <= date('now', '+' || ? || ' days')`
-    )
-    .get(warningDays).cnt;
-
-  // Revenue strictly counts Completed payments only
   const totalRevenue = roundMoney(
-    db
-      .prepare(
+    (
+      await dbGet(
         `SELECT COALESCE(SUM(amount), 0) AS total
          FROM payments
          WHERE payment_status = 'Completed'`
       )
-      .get().total
+    ).total
   );
 
   const monthlyRevenue = roundMoney(
-    db
-      .prepare(
+    (
+      await dbGet(
         `SELECT COALESCE(SUM(amount), 0) AS total
          FROM payments
          WHERE payment_status = 'Completed'
-           AND strftime('%Y-%m', payment_date) = strftime('%Y-%m', 'now')`
+           AND ${payYmCol} = ${currentYmSql}`
       )
-      .get().total
+    ).total
   );
 
-  const paymentsTodayCount = db
-    .prepare(
-      `SELECT COUNT(*) AS cnt
-       FROM payments
-       WHERE payment_status = 'Completed'
-         AND date(payment_date) = date('now')`
-    )
-    .get().cnt;
+  const paymentsTodayCount = Number(
+    (
+      await dbGet(
+        `SELECT COUNT(*) AS cnt
+         FROM payments
+         WHERE payment_status = 'Completed'
+           AND ${payDateCol} = ${todaySql}`
+      )
+    ).cnt
+  );
 
-  // Last 6 months revenue series
   const months = getLastSixMonthsKeys();
   const firstMonthStart = `${months[0].month}-01`;
-  const rawMonthly = db
-    .prepare(
-      `SELECT strftime('%Y-%m', payment_date) AS ym, COALESCE(SUM(amount), 0) AS revenue
-       FROM payments
-       WHERE payment_status = 'Completed'
-         AND date(payment_date) >= date(?)
-       GROUP BY ym`
-    )
-    .all(firstMonthStart);
+  const rawMonthly = await dbAll(
+    `SELECT ${payYmCol} AS ym, COALESCE(SUM(amount), 0) AS revenue
+     FROM payments
+     WHERE payment_status = 'Completed'
+       AND ${payDateCol} >= ?
+     GROUP BY ${payYmCol}`,
+    [firstMonthStart]
+  );
 
   const revenueMap = new Map(rawMonthly.map((r) => [r.ym, roundMoney(r.revenue)]));
   const monthlyRevenueSeries = months.map((m) => ({
@@ -95,9 +102,8 @@ export function getDashboardData() {
     revenue: revenueMap.get(m.month) || 0,
   }));
 
-  // Active subscriptions by plan
-  const planDistribution = db
-    .prepare(
+  const planDistribution = (
+    await dbAll(
       `SELECT
          p.plan_id,
          p.plan_name,
@@ -106,74 +112,67 @@ export function getDashboardData() {
        LEFT JOIN subscriptions s
          ON s.plan_id = p.plan_id AND s.status = 'Active'
        WHERE p.is_active = 1 OR s.subscription_id IS NOT NULL
-       GROUP BY p.plan_id
-       HAVING active_count > 0 OR p.is_active = 1
+       GROUP BY p.plan_id, p.plan_name, p.is_active
        ORDER BY active_count DESC, p.plan_name ASC`
     )
-    .all();
+  ).map((r) => ({ ...r, active_count: Number(r.active_count) }));
 
-  // Expiring soon + recently expired (actionable table)
-  const expiringSoon = db
-    .prepare(
-      `SELECT
-         s.subscription_id,
-         s.member_id,
-         m.full_name AS member_name,
-         m.phone AS member_phone,
-         s.plan_id,
-         p.plan_name,
-         s.start_date,
-         s.end_date,
-         s.status,
-         CAST(julianday(s.end_date) - julianday(date('now')) AS INTEGER) AS days_remaining
-       FROM subscriptions s
-       JOIN members m ON m.member_id = s.member_id
-       JOIN membership_plans p ON p.plan_id = s.plan_id
-       WHERE (
-         s.status = 'Active'
-         AND s.end_date >= date('now')
-         AND s.end_date <= date('now', '+' || ? || ' days')
-       ) OR (
-         s.status = 'Expired'
-         AND m.status = 'Active'
-         AND NOT EXISTS (
-           SELECT 1 FROM subscriptions s2
-           WHERE s2.member_id = s.member_id AND s2.status = 'Active'
-         )
+  const expiringSoon = await dbAll(
+    `SELECT
+       s.subscription_id,
+       s.member_id,
+       m.full_name AS member_name,
+       m.phone AS member_phone,
+       s.plan_id,
+       p.plan_name,
+       s.start_date,
+       s.end_date,
+       s.status,
+       ${dialect.daysRemainingSql('s.end_date')} AS days_remaining
+     FROM subscriptions s
+     JOIN members m ON m.member_id = s.member_id
+     JOIN membership_plans p ON p.plan_id = s.plan_id
+     WHERE (
+       s.status = 'Active'
+       AND s.end_date >= ${todaySql}
+       AND s.end_date <= ${datePlusDaysSql}
+     ) OR (
+       s.status = 'Expired'
+       AND m.status = 'Active'
+       AND NOT EXISTS (
+         SELECT 1 FROM subscriptions s2
+         WHERE s2.member_id = s.member_id AND s2.status = 'Active'
        )
-       ORDER BY s.end_date ASC
-       LIMIT 8`
-    )
-    .all(warningDays);
+     )
+     ORDER BY s.end_date ASC
+     LIMIT 8`,
+    [warningDays]
+  );
 
-  const recentPayments = db
-    .prepare(
-      `SELECT
-         pay.payment_id,
-         pay.subscription_id,
-         m.full_name AS member_name,
-         p.plan_name,
-         pay.amount,
-         pay.payment_date,
-         pay.payment_method,
-         pay.payment_status
-       FROM payments pay
-       JOIN subscriptions s ON s.subscription_id = pay.subscription_id
-       JOIN members m ON m.member_id = s.member_id
-       JOIN membership_plans p ON p.plan_id = s.plan_id
-       ORDER BY pay.payment_date DESC, pay.payment_id DESC
-       LIMIT 5`
-    )
-    .all();
+  const recentPayments = await dbAll(
+    `SELECT
+       pay.payment_id,
+       pay.subscription_id,
+       m.full_name AS member_name,
+       p.plan_name,
+       pay.amount,
+       pay.payment_date,
+       pay.payment_method,
+       pay.payment_status
+     FROM payments pay
+     JOIN subscriptions s ON s.subscription_id = pay.subscription_id
+     JOIN members m ON m.member_id = s.member_id
+     JOIN membership_plans p ON p.plan_id = s.plan_id
+     ORDER BY pay.payment_date DESC, pay.payment_id DESC
+     LIMIT 5`
+  );
 
-  const recentMembers = db
-    .prepare(
-      `SELECT member_id, full_name, phone, email, join_date, status
-       FROM members
-       ORDER BY member_id DESC
-       LIMIT 5`
-    )
-    .all();
+  const recentMembers = await dbAll(
+    `SELECT member_id, full_name, phone, email, join_date, status
+     FROM members
+     ORDER BY member_id DESC
+     LIMIT 5`
+  );
 
   return {
     kpis: {
